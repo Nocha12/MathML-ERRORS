@@ -74,6 +74,7 @@ def call_ollama(
     format_schema: Optional[Dict[str, Any]] = None,
     temperature: Optional[float] = None,
     request_timeout: Optional[float] = None,
+    max_output_tokens: Optional[int] = None,
 ) -> Dict[str, Any]:
     payload: Dict[str, Any] = {
         "model": model,
@@ -82,8 +83,11 @@ def call_ollama(
     }
     if format_schema is not None:
         payload["format"] = format_schema
+    options = payload.setdefault("options", {})
     if temperature is not None:
-        payload.setdefault("options", {})["temperature"] = temperature
+        options["temperature"] = temperature
+    if max_output_tokens is not None:
+        options["num_predict"] = max_output_tokens
 
     data = json.dumps(payload).encode("utf-8")
     url = f"{ollama_host()}/api/chat"
@@ -129,6 +133,7 @@ def pronounce_mathml(
     temperature: float,
     request_timeout: Optional[float] = None,
     few_shot_examples: Optional[List[Dict[str, str]]] = None,
+    max_output_tokens: Optional[int] = None,
 ) -> Dict[str, Any]:
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -149,8 +154,10 @@ def pronounce_mathml(
             format_schema=JSON_SCHEMA_KOR,
             temperature=temperature,
             request_timeout=request_timeout,
+            max_output_tokens=max_output_tokens,
         )
     except OllamaError as exc:
+        # Handle older Ollama builds that need legacy format value.
         if "invalid JSON schema in format" in str(exc):
             legacy_format = {"type": "json", "schema": JSON_SCHEMA_KOR}
             response = call_ollama(
@@ -159,6 +166,7 @@ def pronounce_mathml(
                 format_schema=legacy_format,
                 temperature=temperature,
                 request_timeout=request_timeout,
+                max_output_tokens=max_output_tokens,
             )
         else:
             raise
@@ -194,6 +202,7 @@ def pronounce_file(
     resume: bool = False,
     request_timeout: Optional[float] = None,
     few_shot_models: Optional[List[str]] = None,
+    max_output_tokens: Optional[int] = None,
 ) -> None:
     if os.path.exists(output_path) and not resume:
         with open(output_path, "w", encoding="utf-8"):
@@ -234,6 +243,7 @@ def pronounce_file(
                             temperature=temp,
                             request_timeout=request_timeout,
                             few_shot_examples=FEW_SHOT_EXAMPLES if model in few_shot_set else None,
+                            max_output_tokens=max_output_tokens,
                         )
                         runs.append({
                             "temperature": temp,
@@ -291,6 +301,12 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--delay", type=float, default=0.0, help="Delay between model calls (seconds)")
     parser.add_argument("--resume", action="store_true", help="Append to existing output file")
     parser.add_argument("--timeout", type=float, help="Per-request timeout in seconds")
+    parser.add_argument(
+        "--max-output-tokens",
+        type=int,
+        default=500,
+        help="Maximum tokens to generate per response",
+    )
     return parser.parse_args(argv)
 
 
@@ -306,6 +322,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         resume=args.resume,
         request_timeout=args.timeout,
         few_shot_models=args.few_shot_models,
+        max_output_tokens=args.max_output_tokens,
     )
     return 0
 
