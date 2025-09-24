@@ -34,6 +34,30 @@ JSON_SCHEMA_KOR = {
 }
 
 
+FEW_SHOT_EXAMPLES = [
+    {
+        "mathml": "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mo>(</mo><mn>4</mn><mo>.</mo><mn>36</mn><mo>&#xD7;</mo><mn>2</mn><mo>.</mo><mn>27</mn><mo>)</mo><mo>+</mo><mn>3</mn><mo>.</mo><mn>33</mn><mo>=</mo><mn>13</mn><mo>.</mo><mn>2272</mn></math>",
+        "kor_answer": "괄호 열고 사 점 삼육 곱하기 이 점 이칠 괄호 닫고 플러스 삼 점 삼삼 은 십삼 점 이이칠이",
+    },
+    {
+        "mathml": "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mfenced><mrow><mn>2</mn><mfrac><mn>2</mn><mn>5</mn></mfrac><mo>&#xF7;</mo><mn>2</mn></mrow></mfenced><mo>+</mo><mfrac><mn>4</mn><mrow><mn>7</mn><mi>a</mi></mrow></mfrac></math>",
+        "kor_answer": "괄호 열고 이 와 오 분의 이 나누기 이 괄호 닫고 플러스 분수 시작 칠 에이 분의 사 분수 끝",
+    },
+    {
+        "mathml": "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mfenced open=\"|\" close=\"|\"><mfrac><mn>1</mn><mn>2</mn></mfrac></mfenced><mo>=</mo><mfenced open=\"|\" close=\"|\"><mrow><mo>-</mo><mfrac><mn>1</mn><mn>2</mn></mfrac></mrow></mfenced></math>",
+        "kor_answer": "절대값 시작 이 분의 일 절대값 끝은 절대값 시작 마이너스 이 분의 일 절대값 끝",
+    },
+    {
+        "mathml": "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><msup><mi>g</mi><mrow><mo>-</mo><mn>1</mn></mrow></msup><mo>:</mo><mi>X</mi><mo>&#x2192;</mo><mi>Y</mi></math>",
+        "kor_answer": "대문자 엑스 에서 대문자 와이 로의 함수 쥐 위 첨자 마이너스 일",
+    },
+    {
+        "mathml": "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mmultiscripts><mi>P</mi><mrow><mi>r</mi><mo>-</mo><mn>1</mn></mrow><none></none><mprescripts/><mrow><mi>n</mi><mo>-</mo><mn>1</mn></mrow><none></none></mmultiscripts><mo>+</mo><mi>r</mi><mo>&#xD7;</mo><mmultiscripts><mi>C</mi><mrow><mi>r</mi><mo>-</mo><mn>2</mn></mrow><none></none><mprescripts/><mi>n</mi><none></none></mmultiscripts><mo>+</mo><mi>n</mi></math>",
+        "kor_answer": "순열의 수 시작 엔 마이너스 일 퍼뮤테이션 아르 마이너스 일 순열의 수 끝 플러스 아르 곱하기 조합의 수 시작 엔 콤비네이션 아르 마이너스 이 조합의 수 끝 플러스 엔",
+    },
+]
+
+
 class OllamaError(RuntimeError):
     """Raised when Ollama returns an error payload."""
 
@@ -83,22 +107,34 @@ def call_ollama(
     return parsed
 
 
+def build_user_content(mathml: str) -> str:
+    return (
+        "MathML:\n"
+        f"{mathml}\n\n"
+        "Respond strictly as JSON with the schema {\"kor_answer\": string}."
+    )
+
+
 def pronounce_mathml(
     model: str,
     mathml: str,
     *,
     temperature: float,
     request_timeout: Optional[float] = None,
+    few_shot_examples: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
-    user_content = (
-        "MathML:\n"
-        f"{mathml}\n\n"
-        "Respond strictly as JSON with the schema {\"kor_answer\": string}."
-    )
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": user_content},
     ]
+    if few_shot_examples:
+        for example in few_shot_examples:
+            example_content = build_user_content(example["mathml"])
+            messages.append({"role": "user", "content": example_content})
+            messages.append({
+                "role": "assistant",
+                "content": json.dumps({"kor_answer": example["kor_answer"]}, ensure_ascii=False),
+            })
+    messages.append({"role": "user", "content": build_user_content(mathml)})
     response = call_ollama(
         model,
         messages,
@@ -131,6 +167,7 @@ def pronounce_file(
     delay: float = 0.0,
     resume: bool = False,
     request_timeout: Optional[float] = None,
+    few_shot_models: Optional[List[str]] = None,
 ) -> None:
     if os.path.exists(output_path) and not resume:
         with open(output_path, "w", encoding="utf-8"):
@@ -141,6 +178,8 @@ def pronounce_file(
     if resume and os.path.exists(output_path):
         with open(output_path, "r", encoding="utf-8") as handle:
             processed = sum(1 for _ in handle)
+
+    few_shot_set = set(few_shot_models or [])
 
     with open(output_path, "a", encoding="utf-8") as sink:
         for index, record in enumerate(iter_jsonl(input_path)):
@@ -168,6 +207,7 @@ def pronounce_file(
                             mathml,
                             temperature=temp,
                             request_timeout=request_timeout,
+                            few_shot_examples=FEW_SHOT_EXAMPLES if model in few_shot_set else None,
                         )
                         runs.append({
                             "temperature": temp,
@@ -216,6 +256,11 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         default=[0.0, 0.5, 1.0],
         help="Temperatures to sample for each model",
     )
+    parser.add_argument(
+        "--few-shot-models",
+        nargs="+",
+        help="Subset of models that should receive built-in few-shot examples",
+    )
     parser.add_argument("--limit", type=int, help="Upper bound on processed records")
     parser.add_argument("--delay", type=float, default=0.0, help="Delay between model calls (seconds)")
     parser.add_argument("--resume", action="store_true", help="Append to existing output file")
@@ -234,6 +279,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         delay=args.delay,
         resume=args.resume,
         request_timeout=args.timeout,
+        few_shot_models=args.few_shot_models,
     )
     return 0
 
