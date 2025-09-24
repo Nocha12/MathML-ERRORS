@@ -81,10 +81,7 @@ def call_ollama(
         "stream": False,
     }
     if format_schema is not None:
-        payload["format"] = {
-            "type": "json",
-            "schema": format_schema,
-        }
+        payload["format"] = format_schema
     if temperature is not None:
         payload.setdefault("options", {})["temperature"] = temperature
 
@@ -115,6 +112,16 @@ def build_user_content(mathml: str) -> str:
     )
 
 
+def strip_think_block(content: str) -> str:
+    if not content.lstrip().startswith("<think>"):
+        return content
+    start = content.find("<think>")
+    end = content.find("</think>")
+    if start == -1 or end == -1:
+        return content
+    return content[end + len("</think>"):].lstrip()
+
+
 def pronounce_mathml(
     model: str,
     mathml: str,
@@ -135,15 +142,34 @@ def pronounce_mathml(
                 "content": json.dumps({"kor_answer": example["kor_answer"]}, ensure_ascii=False),
             })
     messages.append({"role": "user", "content": build_user_content(mathml)})
-    response = call_ollama(
-        model,
-        messages,
-        format_schema=JSON_SCHEMA_KOR,
-        temperature=temperature,
-        request_timeout=request_timeout,
-    )
+    try:
+        response = call_ollama(
+            model,
+            messages,
+            format_schema=JSON_SCHEMA_KOR,
+            temperature=temperature,
+            request_timeout=request_timeout,
+        )
+    except OllamaError as exc:
+        if "invalid JSON schema in format" in str(exc):
+            legacy_format = {"type": "json", "schema": JSON_SCHEMA_KOR}
+            response = call_ollama(
+                model,
+                messages,
+                format_schema=legacy_format,
+                temperature=temperature,
+                request_timeout=request_timeout,
+            )
+        else:
+            raise
     content = response.get("message", {}).get("content", "")
-    return json.loads(content)
+    content = strip_think_block(content)
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError as exc:
+        raise OllamaError(
+            f"Model {model} did not return valid JSON: {content!r}"
+        ) from exc
 
 
 def iter_jsonl(path: str) -> Iterable[Dict[str, Any]]:
